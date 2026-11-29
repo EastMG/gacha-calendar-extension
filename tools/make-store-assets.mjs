@@ -26,21 +26,36 @@ const STORE_ASSETS = path.join(ROOT, "store", "assets");
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-/** 与 src/transport.js 契约一致的 Node transport（Node 无 CORS 限制，直接发）。 */
+/**
+ * 与 src/transport.js 契约一致的 Node transport（Node 无 CORS 限制，直接发）。
+ *
+ * ⚠️ 这是**近似真机**的夹具，不是逐字节复现浏览器 —— 两者的头不可能完全对齐，
+ *    2026-11-29 实测事实（别再靠猜）：
+ *      · 真实扩展 SW 的 fetch 固定发 `Origin: chrome-extension://<id>`、`Referer: null`；
+ *        脚本设 `Referer` 头或 `referrer` 选项都会被剥掉（只有 dnr.json 能注入 Referer）。
+ *      · 真机跑一轮：61 款里 **43 款有数据**，其中 **nikki4（闪耀暖暖）正常**。
+ *      · Node 侧若完全照抄「不带任何头」，只剩 6/61 —— 说明这些站的 WAF 会挡 Node 客户端，
+ *        Node 的 TLS/HTTP 指纹没法伪装成浏览器。所以夹具**必须**补 Referer/Origin 才能拿到数据，
+ *        但**必须尊重 core 的 `noOrigin`**：nikki4 的 /api/ 明确要求不带 Origin（带 ⇒ 403），
+ *        否则夹具会稳定造出一个真机根本不存在的失败（截图里那条"卡池失败：闪耀暖暖"就是它）。
+ */
 function makeTransport() {
 	return {
 		async fetchRaw(url, opts) {
 			return fetch(url, opts);
 		},
-		async fetchViaProxy(url, { referer, headers, body } = {}) {
+		async fetchViaProxy(url, { headers, body, noOrigin } = {}) {
 			const target = new URL(url);
 			const h = {
 				"User-Agent": UA,
 				Accept: "application/json, text/plain, */*",
-				Referer: referer || target.origin + "/",
-				Origin: target.origin,
+				Referer: target.origin + "/",
 				...(headers || {})
 			};
+			// core 说「别发 Origin」就照办（真机里这条天然满足，见 core 22-fetcher-core.js 注释）
+			if (!noOrigin) h.Origin = target.origin;
+			// 对应 dnr.json：api-cdn.gamekee.com 的 Referer 由 DNR 注入
+			if (target.hostname === "api-cdn.gamekee.com") h.Referer = "https://www.gamekee.com/";
 			const init = { headers: h, redirect: "follow" };
 			if (typeof body === "string" && body !== "") {
 				init.method = "POST";

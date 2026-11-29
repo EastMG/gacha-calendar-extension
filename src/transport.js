@@ -3,12 +3,18 @@
 //   fetchRaw(url, opts)  → WHATWG Response 形态（ok / status / text() / json()）
 //                          用于 CORS 放行的源：bwiki、PRTS、绝区零公告、鸣潮公告、
 //                          蔚蓝日服、GachaTracker —— 这些站回 access-control-allow-origin。
-//   fetchViaProxy(url, { referer, headers, body }) → 目标站【原始 body 字符串】
+//   fetchViaProxy(url, { referer, headers, body, noOrigin }) → 目标站【原始 body 字符串】
 //                          用于没有 ACAO 的源：转给 background service worker 代发
-//                          （它凭 host_permissions 真正跨域，且能设 Referer/Origin）。
+//                          （它凭 host_permissions 真正跨域）。
 //
 // ⚠️ 这是最容易踩的坑：fetchViaProxy 必须返回**字符串**，不是 { status, body } 对象。
 // 返回错形状不会报"契约错误"，只会让每一款游戏都静默变成"抓取异常"，很难定位。
+//
+// ⚠️ 关于 `noOrigin`（core 给闪耀暖暖 nikki4 用的开关）：浏览器版**天然满足**，不用转发。
+//    fetch 规范把 `Origin` / `Referer` / `User-Agent` 列为 forbidden header name，脚本设了也会
+//    被静默丢弃；nikki4 的 `/api/` 是 simple GET（无自定义非安全头），浏览器也不会自动补 Origin。
+//    所以「不带 Origin ⇒ 200」这条在扩展里本来就成立；真正会带 Origin 的是 Node 侧脚本
+//    （没有这类过滤），夹具已按浏览器语义对齐（见 tools/make-store-assets.mjs）。
 
 /**
  * 与 background 通信：代发一次跨域请求，拿回目标站原始 body 字符串。
@@ -18,6 +24,7 @@
  *   "host-not-allowed:x" → 无可用来源（属于配置错误，不该发生）
  */
 export async function fetchViaProxy(url, { referer, headers, body } = {}) {
+	// 故意不解构 `noOrigin`：浏览器不会发 Origin（见文件头说明），无需做任何处理。
 	let res;
 	try {
 		res = await chrome.runtime.sendMessage({

@@ -91,9 +91,9 @@ export const ALLOW_HOSTS = [
 	"zzz.mihoyo.com"
 ];
 
-/** 与 DSH 宿主代理一致的浏览器 UA（部分站按 UA 做反爬判定）。 */
-const UA =
-	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+// 注：UA 常量已删。`User-Agent` 属 forbidden header name，浏览器里脚本设不上，
+// 保留只会让人误以为"扩展在伪装 UA"。真要改 UA 只能用 declarativeNetRequest
+// （与 Referer 同一条路），目前没有这个需要。
 
 /** 请求超时（与 DSH 宿主代理的 15s 保持一致）。 */
 const TIMEOUT_MS = 15000;
@@ -105,9 +105,17 @@ export function hostAllowed(hostname) {
 /**
  * 代发一次请求。
  * 契约（对应 core 的 transport.fetchViaProxy）：
- *   入参 { url, referer?, headers?, body? }
+ *   入参 { url, referer?, headers?, body?, noOrigin? }
  *   出参 目标站【原始 body 字符串】；失败时 throw（core 会归一成"网络不通/超时/HTTP xxx"）
  * 注意：body 允许为空串（"")，此时按 GET 处理；有 body 时以 POST + JSON 发出。
+ *
+ * ⚠️ 这里**不能**指望自己能设 `Origin` / `Referer` / `User-Agent`：
+ *   fetch 规范把它们列为 forbidden header name，浏览器会静默丢弃（实测：构造 Request 后
+ *   这三个头一个都不剩，只剩 `Accept`）。因此：
+ *   · 真实扩展本来就**不会**发 `Origin` ⇒ core 针对闪耀暖暖要求的 `noOrigin` 天然满足，
+ *     无需在这里处理（入参里带了也不用管）；
+ *   · GameKee CDN 需要的 `Referer` 由 `dnr.json` 的 modifyHeaders 规则注入 —— 那才是生效路径；
+ *   · 需要别的请求头时同样走 DNR，或在 `headers` 里放**非** forbidden 的名字。
  */
 export async function proxyFetch(msg) {
 	let target;
@@ -120,10 +128,7 @@ export async function proxyFetch(msg) {
 	if (!hostAllowed(target.hostname)) throw new Error("host-not-allowed:" + target.hostname);
 
 	const headers = {
-		"User-Agent": UA,
-		Accept: "application/json, text/plain, */*",
-		Referer: msg.referer || target.origin + "/",
-		Origin: target.origin
+		Accept: "application/json, text/plain, */*"
 	};
 	// 额外请求头（如 GameKee 需要 game-alias）
 	if (msg.headers && typeof msg.headers === "object") {

@@ -192,11 +192,39 @@ npm run test:domains       # 测守卫自身：该失败时失败、该通过时
 > 不需要进代发白名单。**这张清单必须从 core 动态推导，不要写死**——core 换图标源会让
 > 写死的名单过期，进而让校验器对不存在的问题报错（已踩过一次）。
 
-### 4. `Referer` 的已知限制
+### 4. 请求头：**脚本能设什么、不能设什么**（2026-11-29 实测，别再猜）
 
-`fetch` 的 `Referer` 在部分浏览器实现中是禁止由脚本设置的。本扩展在 service worker 里尝试设置
-（比页面上下文权限更高），但**不能保证一定生效**。若某个源因校验来源而拒绝，core 会把它记为
-`down` 并沿用上次成功数据、在面板上标出——不会静默显示错误内容。
+用「本地回显服务器 + 真扩展 SW」实测（只走 127.0.0.1，不碰来源站），得到三条硬事实：
+
+| 头 | 扩展 SW 的 `fetch` 实际发出 | 脚本能否控制 |
+|---|---|---|
+| `Origin` | **`chrome-extension://<扩展 id>`**（每次都带） | ❌ 设了被丢弃 |
+| `Referer` | **null**（`headers.Referer` 与 `referrer:` 选项都无效） | ❌ 只有 `dnr.json` 的 modifyHeaders 能注入 |
+| `User-Agent` | 浏览器真实 UA | ❌ 设了被丢弃 |
+
+推论：
+- `src/proxy.js` 里**不要**再写 `Origin`/`Referer`/`User-Agent` —— 写了也是空操作，只会误导后来人。
+  GameKee CDN 的 Referer 靠 `dnr.json` 那条规则，这才是唯一生效路径。
+- core 给闪耀暖暖（`nikki4`）要求的 `noOrigin`（"别发 Origin"）在扩展里**天然满足吗？不满足**：
+  浏览器总会带 `chrome-extension://` 这个 Origin。**但实测真机 nikki4 正常返回数据** ——
+  说明它拒绝的不是任意 Origin，而是**来源站自己的 origin**（`https://nikki4.papegames.cn`）。
+  所以浏览器版不需要为它加 DNR 删 Origin 的规则；只有用伪造 `Origin: 目标站自身` 的脚本才会 403。
+
+### 4b. 离线夹具（`tools/make-store-assets.mjs`）的保真边界
+
+夹具用 **Node** 跑 core 拿真实缓存，再灌进 chrome.* 桩渲染截图。Node 没有浏览器的头过滤，
+也不能伪装 TLS 指纹，所以：
+
+- **完全不带 Referer/Origin ⇒ 只有 6/61 有数据**（这些站的 WAF 挡 Node 客户端）；
+- 所以夹具必须补 `Referer`/`Origin` 才能拿到可用数据 —— 这是**近似**，不是复现；
+- 但**必须尊重 core 的 `noOrigin`**：`nikki4` 的 `/api/` 只要带 `Origin` 就 403。
+  2026-11-29 之前夹具写死 `Origin: target.origin`，导致截图里稳定出现
+  「卡池失败：闪耀暖暖」—— 那是个**只在夹具里存在**的假失败，真机里 nikki4 一直有数据。
+
+**真机基线**（无任何伪造头，跑 `dist/` 一轮）：61 款里 **43 款至少一侧有数据**；
+其余 18 款中 9 款是"来源未配置"的出厂隐藏项（`gbf`/`tof`/`hl`/`crashfever`/`kancolle`/
+`pengpeng`/`browndust2`/`reso`/`ddlezj`），剩下几款属当期未公布。判断"某个源坏了"时，
+**先跑真机基线，别用 Node 夹具的结论**。
 
 ### 5. 新日程面板：从 DSH 插件一比一移植（实验特性）
 
