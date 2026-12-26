@@ -5,7 +5,7 @@
 [![license](https://img.shields.io/github/license/EastMG/gacha-calendar-extension.svg)](./LICENSE)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-2563EB)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3)
 
-**61 款**二次元手游的**当期卡池与活动起止**一览，点浏览器工具栏图标即可查看。
+**67 款**二次元手游的**当期卡池与活动起止**一览，点浏览器工具栏图标即可查看。
 Chrome / Edge 通用（Manifest V3）。
 
 ## 截图
@@ -35,7 +35,7 @@ Chrome / Edge 通用（Manifest V3）。
 
 ## 已支持的游戏
 
-共 **61 款**（出厂默认展示 52 款；其余为未配置来源或未公开，可在设置页勾选「展示」打开）。
+共 **67 款**（出厂默认展示 58 款；其余为未配置来源或未公开，可在设置页勾选「展示」打开）。
 
 | 游戏 | 注释 | 游戏 | 注释 |
 |---|---|---|---|
