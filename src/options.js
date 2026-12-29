@@ -13,7 +13,7 @@ import { createStorage, readKeys, writeKeys } from "./storage.js";
 import { gameColor, isHexColor } from "./game-color.js";
 import { sourceTable } from "./entry-meta.js";
 import { buildIcs, icsFileName, fnv1a } from "./ics.js";
-import { parseDisplayRange } from "./view-helpers.js";
+import { resolveTime } from "./time-utils.js";
 import { REMIND_DEFAULT_END_NODES, remindNodesOf, remindNodesToggleOf } from "./remind.js";
 import { transport } from "./transport.js";
 import { createVisibility, toggleVisibility } from "./visibility.js";
@@ -636,7 +636,7 @@ async function sendTestNotify() {
 /**
  * 导出「当前在期 / 尚未结束」的卡池与活动为 .ics 快照。
  *
- * 数据来源与面板完全一致：engine.getCached() + parseDisplayRange（本机时区外显文本）。
+ * 数据来源与面板完全一致：engine.getCached() + resolveTime。
  * 已结束的条目不导出；没日期的（例如刚抓取失败/未公布）跳过。
  * 下载走 Blob + <a download>，因此**不需要 downloads 权限**。
  */
@@ -658,9 +658,9 @@ async function exportCalendar() {
 		for (const [side, label, title, dates, roles] of sides) {
 			const name = String(title || "").trim();
 			if (!name) continue;
-			const range = parseDisplayRange(dates, now);
-			if (!range || !(range.endTs > nowTs)) continue; // 已结束的不导出
 			const meta = table.get(g.id) || {};
+			const range = resolveTime(rec, side, now, meta.tz);
+			if (!(range.endTs > nowTs)) continue;
 			const desc = [
 				"档期：" + String(dates || "").trim(),
 				roles ? "UP：" + String(roles).trim() : "",
@@ -669,10 +669,11 @@ async function exportCalendar() {
 				.filter(Boolean)
 				.join("\n");
 			events.push({
-				uid: fnv1a(g.id + "|" + side + "|" + range.startTs) + "@gacha-calendar-extension",
-				startTs: range.startTs,
+				uid: fnv1a(g.id + "|" + side + "|" + (range.startTs ?? range.endTs)) + "@gacha-calendar-extension",
+				startTs: range.startTs ?? range.endTs, // 仅有截止时刻时导出为单点事件
+				deadlineOnly: range.startTs == null,
 				endTs: range.endTs,
-				summary: g.name + " · " + label + "：" + name,
+				summary: g.name + " · " + label + "：" + name + (range.startTs == null ? "（截止）" : ""),
 				description: desc
 			});
 		}

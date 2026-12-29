@@ -18,7 +18,8 @@
 const BUILD_ID = "__BUILD_ID__";
 
 import { proxyFetch } from "./proxy.js";
-import { DEFAULT_HIDDEN_IDS, runRefreshTick } from "./refresh-worker.js";
+import { badgeCount } from "./time-utils.js";
+import { DEFAULT_HIDDEN_IDS, SOURCE_ZONES, runRefreshTick } from "./refresh-worker.js";
 
 import {
 	NOTIFY_NAME_DEFAULT,
@@ -153,34 +154,7 @@ syncActionPopup();
 //   · 扩展**不能**让浏览器开机自启；`chrome.runtime.onStartup` 只在浏览器启动时触发；
 //   · 浏览器窗口关闭后是否继续跑，取决于用户自己的「关闭后继续运行后台应用」设置。
 //
-// 数据口径：lastData 是 JSON 字符串，形如 `{ [游戏id]: { bannerDates, eventDates, … } }`，
-// 其中 bannerDates/eventDates 是**本机时区换算后的**「MM-DD HH:MM ~ MM-DD HH:MM」外显文本，
-// 所以这里按本机时区解析，和面板显示一致。
 const BADGE_DAYS = 3;
-
-/** 解析「MM-DD HH:MM ~ MM-DD HH:MM」→ { startTs, endTs }；失败返回 null。 */
-function parseBadgeRange(str, nowMs) {
-	if (typeof str !== "string") return null;
-	const parts = str.split(/~/).map((x) => x.trim());
-	if (parts.length < 2) return null;
-	const parsePart = (p) => {
-		const m = p.match(/^(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?$/);
-		if (!m) return null;
-		const mo = Number(m[1]);
-		const d = Number(m[2]);
-		if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
-		const h = m[3] ? Number(m[3]) : 0;
-		const mi = m[4] ? Number(m[4]) : 0;
-		const base = new Date(new Date(nowMs).getFullYear(), mo - 1, d, h, mi).getTime();
-		return { mo, base };
-	};
-	const a = parsePart(parts[0]);
-	const b = parsePart(parts[1]);
-	if (!a || !b) return null;
-	let endTs = b.base;
-	if (b.mo < a.mo) endTs += 365 * 24 * 60 * 60 * 1000; // 跨年
-	return { startTs: a.base, endTs };
-}
 
 async function updateBadge() {
 	try {
@@ -192,21 +166,13 @@ async function updateBadge() {
 		}
 		const now = Date.now();
 		const limit = now + BADGE_DAYS * 24 * 60 * 60 * 1000;
-		let count = 0;
 		let map = {};
 		try {
 			map = lastData ? JSON.parse(lastData) : {};
 		} catch {
 			map = {};
 		}
-		for (const rec of Object.values(map || {})) {
-			if (!rec || typeof rec !== "object") continue;
-			for (const field of ["bannerDates", "eventDates"]) {
-				const r = parseBadgeRange(rec[field], now);
-				// 只数"还没结束、且 3 天内到期"的
-				if (r && r.endTs > now && r.endTs <= limit) count++;
-			}
-		}
+		const count = badgeCount(map, now, limit, SOURCE_ZONES);
 		await chrome.action.setBadgeBackgroundColor({ color: "#E0A93B" });
 		await chrome.action.setBadgeText({ text: count > 0 ? (count > 9 ? "9+" : String(count)) : "" });
 	} catch {
@@ -258,7 +224,7 @@ async function checkReminders() {
 			shown: Array.isArray(store.shown) ? store.shown : [],
 			defaultHiddenIds: DEFAULT_HIDDEN_IDS
 		};
-		const items = remindItemsOf(filterRemindGames(map, store.remindOffGames, shownState), now);
+		const items = remindItemsOf(filterRemindGames(map, store.remindOffGames, shownState), now, SOURCE_ZONES);
 		const { toNotify, stateNext } = remindTickOf(now, items, { remindEndNodes: store.remindEndNodes }, store[REMIND_STATE_KEY]);
 		for (const n of toNotify) {
 			const toast = remindToastOf(n, now, store.notifyName);

@@ -65,13 +65,15 @@ function mergeGames(list, records, order, vis, colorOverrides) {
 		.map((g) => {
 			const src = table.get(g.id) || {};
 			// tz 参与"源站墙钟 → 本机时区"的换算；color 是每游戏的出厂主题色
-			let out = { ...g, tz: src.tz || g.tz, color: src.color || g.color };
+			let out = { ...g, tz: src.tz ?? g.tz, color: src.color || g.color };
 			const ov = colorOverrides[g.id];
 			if (/^#[0-9a-f]{6}$/i.test(String(ov || ""))) out = { ...out, color: String(ov) };
 			const sc = records[g.id];
 			if (!sc) return out;
 			return {
 				...out,
+				...sc,
+				name: out.name,
 				_okAt: sc.okAt || 0,
 				gachaFail: sc.gachaFail || null,
 				eventFail: sc.eventFail || null,

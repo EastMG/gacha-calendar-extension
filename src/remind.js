@@ -1,18 +1,4 @@
-// 到期提醒的**纯函数移植**：口径一比一照抄 DSH 插件（gacha-calendar-core 0.12.10 的 65-remind.js）。
-//
-// 为什么移植而不是直接 import core：core 的 `remindItemsOf` / `remindTickOf` / `remindToastOf` /
-// `remindTestToastOf` **都没有导出**（既不在 createEngine 的公开 API，也不在 `__test` 里）。
-// 所以这里按它的源码逐条抄成纯函数，好处是：
-//   · 文案、档位、折叠规则与桌面插件**完全一致**，两边行为不会漂移；
-//   · 全是纯函数，可以在 Node 里直接单测（见 tools/test-remind.mjs）；
-//   · background（不打包 core）也能用 —— 它只需要这份逻辑，不需要整套抓取引擎。
-//
-// 与 DSH 的**有意差异**（都因为宿主不同）：
-//   1) 时间解析：core 要按源站时区把墙钟换成绝对时间；扩展的 lastData 里 `bannerDates/eventDates`
-//      已经是**本机时区**的外显文本（面板怎么显示就怎么存），所以这里直接按本机时区解析。
-//   2) 开始方向：core 已停用（startNodes = []）；这里保留同一行为，但数据结构留着，便于将来恢复。
-//   3) 送达：core 走 Windows toast（AUMID/身份）；扩展走 chrome.notifications，所以"发送者"就是
-//      浏览器/扩展本身，测试通知的正文相应地改一行。
+import { parseDisplayRange, resolveTime } from "./time-utils.js";
 
 /** 出厂结束档位（小时）：结束后 3 天 / 1 天 / 6 小时 / 2 小时。也是设置页胶囊的可选集合。 */
 export const REMIND_DEFAULT_END_NODES = [72, 24, 6, 2];
@@ -144,28 +130,7 @@ export function remindNodeText(node) {
  * 解析失败 / 顺序不合法 → null。
  */
 export function remindWindowOf(text, nowMs) {
-	const parts = String(text || "").split("~").map((x) => x.trim());
-	if (parts.length < 2) return null;
-	const parsePart = (p) => {
-		const m = p.match(/^(?:(\d{4})[-/])?(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?$/);
-		if (!m) return null;
-		const mo = Number(m[2]);
-		const d = Number(m[3]);
-		const h = m[4] ? Number(m[4]) : 0;
-		const mi = m[5] ? Number(m[5]) : 0;
-		if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return null;
-		return { y: m[1] ? Number(m[1]) : null, mo, d, h, mi };
-	};
-	const a = parsePart(parts[0]);
-	const b = parsePart(parts[1]);
-	if (!a || !b) return null;
-	const baseYear = new Date(Number(nowMs) || Date.now()).getFullYear();
-	const ay = a.y === null ? baseYear : a.y;
-	const by = b.y === null ? (b.mo < a.mo ? ay + 1 : ay) : b.y;
-	const startTs = new Date(ay, a.mo - 1, a.d, a.h, a.mi).getTime();
-	const endTs = new Date(by, b.mo - 1, b.d, b.h, b.mi).getTime();
-	if (!(endTs > startTs)) return null;
-	return { startTs, endTs };
+	return parseDisplayRange(text, nowMs);
 }
 
 /**
@@ -222,7 +187,7 @@ export function filterRemindGames(games, offList, shownState) {
  * lastData 的 games → 提醒条目（对应 core 的 `remindItemsOf`）。
  * 每个游戏侧最多两条：结束（T=endTs）/ 开始（T=startTs）；已经过去的方向不派生。
  */
-export function remindItemsOf(games, now) {
+export function remindItemsOf(games, now, zones = {}) {
 	const nowTs = Number(now);
 	const out = [];
 	if (!Number.isFinite(nowTs) || !games || typeof games !== "object") return out;
@@ -230,10 +195,8 @@ export function remindItemsOf(games, now) {
 		if (!game || typeof game !== "object") continue;
 		const gameName = String(game.name || gameId);
 		for (const s of REMIND_SIDES) {
-			const raw = String(game[s.dateKey] || "").trim();
-			if (!raw) continue;
-			const win = remindWindowOf(raw, nowTs);
-			if (!win) continue;
+			const win = resolveTime(game, s.side, nowTs, zones[gameId]);
+			if (win.endTs == null) continue;
 			const base = {
 				gameId,
 				gameName,
@@ -337,7 +300,7 @@ export function remindToastOf(notify, now, appName) {
 		lines.push(remindClockOf(n.startTs) + " 开始 → " + remindClockOf(n.endTs) + " 结束");
 		lines.push("还有 " + span + "（" + (node ? node + "提醒" : "到点提醒") + "）");
 	} else {
-		lines.push(remindClockOf(n.startTs) + " → " + remindClockOf(n.endTs) + " 结束");
+		lines.push(n.startTs == null ? remindClockOf(n.endTs) + " 截止" : remindClockOf(n.startTs) + " → " + remindClockOf(n.endTs) + " 结束");
 		lines.push("还剩 " + span + "（" + (node ? node + "提醒" : "到点提醒") + "）");
 	}
 	return { title, lines };

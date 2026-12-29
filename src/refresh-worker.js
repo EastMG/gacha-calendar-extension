@@ -33,6 +33,8 @@ const transport = {
 };
 
 const engine = createEngine({ transport, storage });
+// 旧缓存没有时区字段，提醒和角标从同一张来源表补齐。
+export const SOURCE_ZONES = Object.fromEntries((engine.__test?.SOURCES || []).map(s => [s.id, s.tz]));
 
 /**
  * 出厂**默认隐藏**的条目 id（= core SOURCES 里 `defaultHidden === true` 的那些）。
