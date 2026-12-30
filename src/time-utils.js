@@ -128,20 +128,36 @@ export function primaryItem(record, side) {
 		(list.length === 1 && !title ? list[0] : null);
 }
 
-// 每次只取面板原有的主条目，绝不借用同游戏其他活动的时间。
 export function resolveTime(record, side, now = Date.now(), sourceZone) {
+	return resolveItemTime(primaryItem(record, side), now, primaryTimeFields(record, side, sourceZone));
+}
+
+// 游戏级旧字段只描述主条目，不能用于补齐其他卡池或活动。
+export function primaryTimeFields(record, side, sourceZone) {
 	const pool = side === "gacha";
-	const item = primaryItem(record, side);
 	const prefix = pool ? "banner" : "event";
-	const zone = (item?.tz === "" ? null : item?.tz) ?? record.tz ?? sourceZone;
-	const ref = item?.announcedAt ?? item?.announced_at ?? record.announcedAt ?? record.announced_at ?? record.okAt;
-	const dates = String(record[prefix + "Dates"] || "");
-	const raw = String(record[prefix + "DatesRaw"] || item?.raw || dates);
-	const start = parseInstant(item?.startTs ?? record[prefix + "StartTs"] ?? (pool ? record.startTs : null), zone);
-	const end = parseInstant(item?.endTs ?? record[prefix + "EndTs"] ?? (pool ? record.endTs : null), zone);
+	return {
+		tz: record.tz ?? sourceZone,
+		okAt: record.announcedAt ?? record.announced_at ?? record.okAt,
+		dates: record[prefix + "Dates"],
+		raw: record[prefix + "DatesRaw"],
+		startTs: record[prefix + "StartTs"] ?? (pool ? record.startTs : null),
+		endTs: record[prefix + "EndTs"] ?? (pool ? record.endTs : null),
+		isPermanent: record[prefix + "Permanent"] === true || (!pool && record.isPermanent === true)
+	};
+}
+
+// 每条记录优先使用自己的时间戳，缺失时才解析该条目的档期。
+export function resolveItemTime(item, now, fallback = {}) {
+	item ??= {};
+	const zone = (item.tz === "" ? null : item.tz) ?? fallback.tz;
+	const ref = item.announcedAt ?? item.announced_at ?? fallback.okAt;
+	const dates = String(fallback.dates || "");
+	const raw = String(item.raw || fallback.raw || dates);
+	const start = parseInstant(item.startTs ?? fallback.startTs, zone);
+	const end = parseInstant(item.endTs ?? fallback.endTs, zone);
 	const startLabel = UPDATE.test(raw) ? splitRange(raw)[0].trim() : "";
-	const permanent = item?.isPermanent === true || record[prefix + "Permanent"] === true ||
-		(record.isPermanent === true && !pool) ||
+	const permanent = item.isPermanent === true || item.longTerm === true || fallback.isPermanent === true ||
 		/^(?:永久(?:开放|有效)?|常驻|长期开放)$/.test(raw.trim());
 	if (permanent) return { state: "long", startTs: null, endTs: null, raw };
 	let startTs = start, endTs = end;

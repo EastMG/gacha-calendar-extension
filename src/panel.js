@@ -55,8 +55,7 @@ function applyOrder(games, order) {
 /**
  * 把 listGames() 的元信息与缓存结果合成面板要的条目形状。
  *
- * 这一步对应插件 CalendarPanel 里 `visible → games` 那段合并：引擎只给"外显一条 + 悬停多行"，
- * 面板需要 banner/event/roles/dates/hover 与失败状态平铺在同一对象上。
+ * 透传 core 的 gacha / events 数组。单条字段兼容旧缓存，悬停文本只用于提示。
  */
 function mergeGames(list, records, order, vis, colorOverrides) {
 	const table = sourceTable(engine);

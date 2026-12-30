@@ -19,7 +19,7 @@
 import * as react from "react";
 import * as react_jsx_runtime from "react/jsx-runtime";
 import { normalizeFail, cleanRoleNames, sideFailText, buildRowTitle } from "../view-helpers.js";
-import { resolveTime } from "../time-utils.js";
+import { primaryItem, primaryTimeFields, resolveItemTime } from "../time-utils.js";
 import { gameColor } from "../game-color.js";
 
 // —— 上游 60-helpers.js 里缺的两个小工具（view-helpers 未包含）——
@@ -70,115 +70,34 @@ const SCHEDULE_WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "�
 // 这一款游戏的代表色：**与设置页取色器共用同一份实现**（src/game-color.js）
 const scheduleGameColor = gameColor;
 
-// 只在展示时换算成本机时间。来源原文保留在悬停提示。
-export function scheduleNormalize(g, side, now) {
+// 主条目和并列条目共用展示逻辑。旧缓存的单条字段只用于主条目。
+export function scheduleNormalize(g, side, now, item = primaryItem(g, side), main = true) {
 	const isG = side === "gacha";
-	const title = (isG ? g.banner : g.event) || "";
-	const time = resolveTime(g, side, now);
-	const { startTs, endTs, state, startLabel } = time;
-	const rawSrc = time.raw;
+	const title = item?.title || item?.show || (main && (isG ? g.banner : g.event)) || "";
+	const fallback = main ? primaryTimeFields(g, side) : { tz: g.tz, okAt: g.okAt };
+	const time = resolveItemTime(item, now, fallback);
+	const { startTs, endTs, state, startLabel, raw: rawSrc } = time;
 	if (!title && !rawSrc && endTs == null && state !== "long") return null;
 	const raw = endTs == null ? (state === "long" ? "长期" : "未知") :
 		startTs == null ? scheduleMDHM(endTs) + " 截止" : scheduleMDHM(startTs) + " ~ " + scheduleMDHM(endTs);
-	const fail = (isG ? g.gachaFail : g.eventFail) || null;
+	const fail = main ? (isG ? g.gachaFail : g.eventFail) || null : null;
 	const remain = state === "live" ? endTs - now.getTime() : 0;
-	const roles = isG ? (g.roles || "") : "";
-	const show = (isG && roles) ? (cleanRoleNames(roles, g.id) || title) : title;
-	// 悬停文本：**原始文本** = 标题 + 源站原文（优先 Raw），与旧面板 gachaTitle/eventTitle 的写法一致
-	const datesRaw = (isG ? g.bannerDatesRaw : g.eventDatesRaw) || rawSrc;
-	const orig = title + (datesRaw ? "\n" + datesRaw : "");
-	return { key: g.id + ":" + side, g, side, isG, title, show, orig, raw, rawSrc, fail, state, startLabel, startTs, endTs, remain };
+	const roles = isG && (item?.roles?.length ? item.roles : main && g.roles);
+	const show = item?.show || (roles && cleanRoleNames(roles, g.id)) || title;
+	return { key: item?.key || g.id + ":" + side, g, side, isG, title, show, raw, rawSrc, fail, state, startLabel, startTs, endTs, remain };
 }
 
-// ── 同格并列条目：从悬停文本解析出来 ─────────────────────────────────────────
-// 引擎只给**一条外显条目** + 一段供悬停用的多行文本（bannerHover / eventHover），**没有**并列数组。
-// 契约（25-parser-shared.js 的 hoverPool / hoverEvent / buildPoolHover / buildEventHover）：
-// 当期 ≥2 条时每条一行、不足 2 条时给空串，且三种排版：
-//   · 活动式 —— 每条自带档期：`名称   MM-DD HH:MM ~ MM-DD HH:MM`
-//   · 卡池式 —— 档期另起一行：`池名：角色` ⏎ `MM-DD HH:MM ~ MM-DD HH:MM`
-//   · 两者在"窗口完全相同"时都只在**末尾**写一遍档期
-// ⚠️ 鸣潮的卡池悬停（30-game-kuro.js）首行还多带一个"卡池类型"，它就等于外显标题 → 丢掉那一行。
-// 解析不出（或结果少于 2 条）一律返回空，调用方回退到外显那一条 —— 宁可少列，绝不列错。
-const SCHEDULE_WINDOW_LINE = /^(?:\d{4}-)?\d{1,2}-\d{1,2} \d{1,2}:\d{2} ~ (?:\d{4}-)?\d{1,2}-\d{1,2} \d{1,2}:\d{2}$/;
-const SCHEDULE_INLINE_WINDOW = / (?:\d{4}-)?\d{1,2}-\d{1,2} \d{1,2}:\d{2} ~ (?:\d{4}-)?\d{1,2}-\d{1,2} \d{1,2}:\d{2}$/;
-function scheduleHoverItems(hover, shownTitle, isG) {
-	const lines = String(hover || "").split("\n").map((x) => x.trim()).filter(Boolean);
-	if (lines.length < 2) return [];                        // 契约：只有 1 条时给的是空串
-	// ⚠️ 这里**不要**再去丢"首行等于外显标题"的那一行（我曾这么写，结果把终末地的真池子丢了：
-	// 「终末地」常驻寻访 正好既是外显标题、又是悬停里的第 1 个池子）。
-	// 重复项（含鸣潮那个"卡池类型"首行，它等于外显标题）由 scheduleHoverOnes 按标题去重处理。
-	const rest = lines.filter((x) => !/^以及常驻活动/.test(x));
-	const out = [];
-	let pending = [];                                       // 卡池式：先攒名称，等下一行（或后面某行）的档期
-	for (const line of rest) {
-		const inline = line.match(SCHEDULE_INLINE_WINDOW);
-		if (inline && inline.index > 0) {                   // 活动式：名称 + 自己的档期
-			const win = inline[0].trim();
-			for (const t of pending.concat([line.slice(0, inline.index).trim()])) out.push({ title: t, win });
-			pending = [];
-			continue;
-		}
-		if (SCHEDULE_WINDOW_LINE.test(line)) {              // 纯档期行
-			if (pending.length) for (const t of pending) out.push({ title: t, win: line });
-			else if (out.length) out[out.length - 1].win = line;   // 窗口完全相同：给上一条补上档期
-			pending = [];
-			continue;
-		}
-		pending.push(line);
+// core 已经按条目去重。数组按时间排序，主条目不一定排在第一位。
+function scheduleItems(g, side, now) {
+	const list = side === "gacha" ? g.gacha : g.events;
+	const items = Array.isArray(list) ? list.filter(item => item?.title || item?.show) : [];
+	const primary = primaryItem(g, side) ?? items[0] ?? null;
+	const first = scheduleNormalize(g, side, now, primary);
+	const rows = first ? [first] : [];
+	for (const item of items) {
+		if (item !== primary) rows.push(scheduleNormalize(g, side, now, item, false));
 	}
-	// ⚠️ 同一口池在数据里有两种写法，一起摆进探头就是"看起来重复"（用户 2026-10-16）：
-	//    · 引擎的 roles 只给角色名 ——「克莱门莎」
-	//    · 悬停原文给「池名：角色」——「海渊巡游：克莱门莎」「「微醺茶香，藤花幽梦」：仙踪良梦」
-	//    用户定的口径：**只显示角色名那条** ⇒ 谁被另一条整个包住，就留谁、把带池名的那条丢掉。
-	//    另外：完全同名（战双帕弥什「新增涂装」×6、原神「绮星盛会」×2）只留第一条。
-	//    ⚠️ 只认「：」两侧的整段（不做任意子串）——否则「夏日活动」会被当成「夏日活动·特别篇」的重复。
-	const normTitle = (s) => String(s || "").replace(/[（(][^）)]*[）)]/g, "").replace(/\s+/g, "");
-	// A 是不是「池名：B」或「B：其余」这种把 B 整个包住的写法（B 通常就是那条只有角色名的）
-	const wraps = (A, B) => {
-		const la = normTitle(A), lb = normTitle(B);
-		if (lb === "" || la === lb) return false;
-		if (la.indexOf(lb + "\uFF1A") === 0) return true;
-		const tail = la.lastIndexOf("\uFF1A" + lb);
-		return tail >= 0 && tail === la.length - lb.length - 1;
-	};
-	const kept = [];
-	const seenTitle = new Set();
-	for (const a of out) {
-		const la = normTitle(a.title);
-		if (la && seenTitle.has(la)) continue;              // 完全同名 ⇒ 只留第一条
-		if (out.some((b) => b !== a && wraps(a.title, b.title))) continue;   // a 包着别人 ⇒ 丢 a，留被包住的那条
-		if (la) seenTitle.add(la);
-		kept.push(a);
-	}
-	// ⚠️ 这里**只**在一条都不剩时收手。老写法是"少于 2 条就当没有"，那是为
-	//    "外显与探头会重复"的旧模型准备的；现在外显固定为列表第 0 条、且同池已去重，
-	//    只剩 1 条并列池时必须照常列出来（否则那口池在面板上彻底看不见，用户 2026-10-16）。
-	if (kept.length < 1) return [];
-	return kept;
-}
-// 把 { title, win } 补成与 scheduleNormalize **同形**的条目（渲染层只认这一种形状）
-function scheduleHoverOnes(items, it, now) {
-	const out = [];
-	for (const x of items) {
-		if (x.title === it.title) continue;                  // 外显那条已经有了，不重复列
-		// ⚠️ 外显那条（引擎 roles → 通常只有角色名，如「克莱门莎」）与这里的「池名：角色」
-		//    （如「海渊巡游：克莱门莎」）常常是同一口池 ⇒ 按用户口径"只显示角色名那条"，
-		//    外显已经占了角色名，这里就不再把同一口池列一遍（用户 2026-10-16）。
-		//    ⚠️ 必须在**这一层**做：scheduleHoverItems 只看得到悬停解析出的条目，
-		//    看不到 it（外显那条）⇒ 上一版规则所以在真机上完全不起作用。
-		const normOne = (s) => String(s || "").replace(/[（(][^）)]*[）)]/g, "").replace(/\s+/g, "");
-		const shownText = normOne(it.show || it.title || "");
-		const titleText = normOne(x.title);
-		if (shownText && titleText && titleText !== shownText) {
-			const tailAt = titleText.lastIndexOf("\uFF1A" + shownText);
-			if (titleText.indexOf(shownText + "\uFF1A") === 0 || (tailAt >= 0 && tailAt === titleText.length - shownText.length - 1)) continue;
-		}
-		const r = resolveTime({ eventDates: x.win, tz: it.g.tz, okAt: it.g.okAt }, "event", now);
-		if (r.endTs == null) continue;
-		const remain = r.state === "live" ? r.endTs - now.getTime() : 0;
-		out.push({ key: it.key, g: it.g, side: it.side, isG: it.isG, title: x.title, ...r, fail: null, remain });
-	}
-	return out;
+	return rows;
 }
 
 // 倒计时只给"数字 + 单位"，标签（还剩 / 之后开始）由渲染层写 —— 同一个位置不会一会儿"还剩"
@@ -629,31 +548,17 @@ function ScheduleView({ games, now, s, colorMap, refreshing, onRefresh, onOpenSe
 	const gameColorMap = colorMap || parseJsonStr(s.gameColors, {});
 	// 每一格（游戏 × 卡池/活动）的候选档期。已结束的**留在格子里**（这一侧没有在期内容时它就是
 	// 这格的代表，图案走斜纹），但不进「近期」—— 近期回答的是"现在该看哪几条"。
-	// ↓↓↓ 纯派生数据（与 CalendarPanel 同理）：4s 一次的「近期」翻页、每分钟时钟、以及任何
-	// 无关设置写入都会让本组件重渲染；这一段原本每次都要逐游戏跑 scheduleNormalize（28×2）
-	// ＋悬停文本解析＋失败归类。用 useMemo 按真正输入（games / now）缓存。
-	//   ⚠️ 依赖只写 games / now：本段不再读别的可变输入（主题色不参与，见 gameColorMap 只在下游用）。
+	// 仅在游戏数据或时钟变化时重算各条档期。
 	const { cells, all, failed, failRows, soonCount } = (0, react.useMemo)(() => {
 	const cells = new Map();
 	const all = [];
 	for (const g of games) {
 		for (const side of ["gacha", "event"]) {
-			const it = scheduleNormalize(g, side, now);
-			if (!it) continue;                       // 这一侧没有任何数据 → 格子里写"该来源无数据"
-			// 同格并列多条：**外显那条排最前**，其余由悬停文本解析补上（解析不出、或只有一条 → 就只有外显）。
-			// ⚠️ 「近期」只收外显那条（all 的语义不变）—— 大列表改版不动「近期」。
-			const extras = scheduleHoverOnes(
-				scheduleHoverItems(side === "gacha" ? g.bannerHover : g.eventHover, it.title, it.isG), it, now);					// ⚠️ 外显与探头是**同一份列表**（用户 2026-10-16）。引擎给的 roles 是**跨池合并**的角色表
-			// ⚠️ 有并列池时，外显**不能**再显示引擎给的"合并角色表"：
-			//    探头会把每个池连角色再列一遍（原神 = 丝柯克/爱可菲 两个池、鸣潮 = 3 个池各列一遍），
-			//    同一批角色"先合并说一遍、再分池说一遍"正是用户看到的重复 + 粒度混乱。
-			//    所以：有并列池 ⇒ 外显回到池名（角色名在探头的每一池里）；只有一池 ⇒ 外显就是角色名。
-			// 外显文本规则**与旧面板完全一致**：卡池侧永远显示"去修饰的角色名"（roles 过 cleanRoleNames），
-			// 没有角色名才退回池名/活动名。旧面板就是这么写的（见本文件旧面板分支的 gachaVisible）。
-			// ⚠️ 这里曾有一版特例「有并列池就改显池名」（想避免角色名"先说一遍、探头再分池说一遍"），
-			//    但那是与旧面板不一致的**显示规则**，用户 2026-10-16 要求对齐 ⇒ 已删除。
-			//    并列池的角色名在探头里逐池列，重复问题留着不动（显示规则优先与旧面板一致）。
-			cells.set(g.id + ":" + side, [it].concat(extras));
+			const rows = scheduleItems(g, side, now);
+			if (!rows.length) continue;
+			cells.set(g.id + ":" + side, rows);
+			// 「近期」和 24 小时计数沿用每格的主条目。
+			const it = rows[0];
 			if (it.state !== "ended") all.push(it);
 		}
 	}
@@ -737,7 +642,7 @@ function ScheduleView({ games, now, s, colorMap, refreshing, onRefresh, onOpenSe
 			]
 		});
 	};
-	// 表格里的一格：名称 + 「档期 · 状态」+ 14 天迷你条。**不折叠不点开**：同格多条时露一条 + 「另有 N 条」
+	// 表格里的一格：名称、档期、状态和 14 天迷你条。
 	const cellView = (g, side) => {
 		const isG = side === "gacha";
 		const list = cells.get(g.id + ":" + side) || [];
@@ -751,12 +656,7 @@ function ScheduleView({ games, now, s, colorMap, refreshing, onRefresh, onOpenSe
 				]
 			});
 		}
-		// ⚠️ 外显与探头在数据层面就是**同一份列表**：第 0 条 = 引擎那条 =
-		//    老面板的外显判定结果（g.roles ? cleanRoleNames(roles) : banner）。
-		//    ⇒ 外显**固定为第一条**，其余才按紧迫度排序。
-		//    不能让排序把某口并列池顶到外显：那会让外显的文本格式时而是"角色名"、
-		//    时而是"池名：角色"（用户 2026-10-16 反馈的"怪怪的"就是这个）。
-		//    同池重复已在上游处理（悬停解析那层 + scheduleHoverOnes），这里保证"一口池一条"。
+		// 外显保留主条目，悬停列表中的其他条目按紧迫度排序。
 		const sorted = [list[0]].concat(list.slice(1).sort(schedulePickItem));
 		const it = sorted[0];
 		// 同格多条（2026-10-15 定稿）：**第一条完整三行**（名称 / 档期·状态 / 迷你条），
@@ -768,7 +668,7 @@ function ScheduleView({ games, now, s, colorMap, refreshing, onRefresh, onOpenSe
 	//   · 抓取失败/沿用旧数据时补一行「（…）」（老面板同样只在有 note 时补）。
 	const hoverTextOf = (x, withFail) => {
 		const g = x && x.g;
-		if (!g) return (x && (x.orig || x.title || x.raw)) || "—";
+		if (!g) return x?.title || x?.raw || "—";
 		const base = (x.isG ? g.bannerHover : g.eventHover) || "";
 		// 悬停（探头展开行同样）用**源站墙钟原文** rawSrc；raw 是本机时区换算后的外显文本
 		const own = [x.title, x.rawSrc || x.raw].filter(Boolean).join("\n");
