@@ -79,7 +79,9 @@ export function parseDisplayRange(text, now = Date.now(), zone, announcedAt) {
 	if (!Number.isFinite(ref)) return null;
 	const startYear = a.ts ? yearAt(a.ts, zone) : a.year;
 	const endYear = b.ts ? yearAt(b.ts, zone) : b.year;
-	const crosses = b.month < a.month ? 1 : 0;
+	// 跨年 = 结束的「月日」早于开始（不能只比月份：同月内结束日早于开始日同样是跨年）
+	const mdKey = (x) => x.month * 100 + x.day;
+	const crosses = mdKey(b) < mdKey(a) ? 1 : 0;
 	const base = startYear ?? (endYear ? endYear - crosses : yearAt(ref, zone));
 	const candidates = startYear || endYear ? [base] : [base, base - 1, base + 1];
 	let best = null, distance = Infinity;

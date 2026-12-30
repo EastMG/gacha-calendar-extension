@@ -147,8 +147,8 @@ export function scheduleMeta(it, now) {
 	const w = scheduleWhen(it, now);
 	if (it.state === "long") return "长期";
 	if (it.state === "unknown") return it.startLabel ? it.startLabel + " · 未知" : "未知";
-	// 原神的版本活动可能只有维护后的参考起点，列表突出截止，悬停保留来源时间。
-	if (it.startTs == null || (it.g.id === "genshin" && !it.isG && it.state === "live")) {
+	// 起点未知（例如只有「版本更新后 ~ 截止时间」）：只写截止时刻，不编造开始时间。
+	if (it.startTs == null) {
 		return scheduleMDHM(it.endTs) + " 截止 · " + w.text;
 	}
 	if (it.state === "wait") return w.text + " · 至 " + scheduleMDHM(it.endTs);
