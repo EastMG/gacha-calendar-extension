@@ -6,7 +6,6 @@
 //   依赖内部实现随时可能断，所以扩展自己生成；字段口径与面板显示保持一致。
 //
 // 时间口径：DTSTART/DTEND 用**浮动本地时间**（不带 `Z`、不带 TZID）。
-//   数据里只有"本机时区换算后的 MM-DD HH:MM 文本"，导出成浮动时间后，
 //   日历应用按用户本机时区解释，与面板上看到的钟点一致。
 //   DTSTAMP 按 RFC 要求用 UTC（`Z` 结尾）。
 
@@ -117,7 +116,7 @@ export function localStamp(ms) {
  * @returns {string} 以 CRLF 分隔的 iCalendar 文本（末尾带换行）
  */
 export function buildIcs(events, generatedAt) {
-	const list = Array.isArray(events) ? events.filter((e) => e && e.startTs < e.endTs) : [];
+	const list = Array.isArray(events) ? events.filter((e) => e && Number.isFinite(e.startTs) && (e.deadlineOnly || e.startTs < e.endTs)) : [];
 	const stamp = utcStamp(generatedAt);
 	const lines = [
 		"BEGIN:VCALENDAR",
@@ -134,7 +133,7 @@ export function buildIcs(events, generatedAt) {
 		lines.push(`UID:${icsEscapeText(uid)}`);
 		lines.push(`DTSTAMP:${stamp}`);
 		lines.push(`DTSTART:${localStamp(e.startTs)}`);
-		lines.push(`DTEND:${localStamp(e.endTs)}`);
+		if (!e.deadlineOnly) lines.push(`DTEND:${localStamp(e.endTs)}`);
 		lines.push(`SUMMARY:${icsEscapeText(e.summary)}`);
 		if (e.description) lines.push(`DESCRIPTION:${icsEscapeText(e.description)}`);
 		lines.push("TRANSP:TRANSPARENT");

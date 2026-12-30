@@ -61,6 +61,7 @@ src/background.js      service worker：消息分发（proxyFetch / 测试通知
 src/transport.js       core 需要的 transport：直连 + 经 background 代发
 src/storage.js         core 需要的 storage：chrome.storage.local 封装
 src/view-helpers.js    展示层纯函数（倒计时/角色名精简/悬停文案/行渲染模型）
+src/time-utils.js      时间解析唯一实现（面板/旧 popup/提醒/角标/ICS 共用）：优先 core `gacha`/`events` 主条目的 startTs/endTs（带 tz）；老缓存无数组时按 `[YYYY-]MM-DD` 文本 + 来源时区解析；`版本更新后 ~ 截止` 只取截止。回归：`node tools/test-time-utils.mjs`（已进 `npm test`）
 src/entry-meta.js      来源显示名口径（与 core 的 getDefaultSourceName 逐支对齐）
 src/ics.js             日历导出（RFC 5545 纯函数：转义 / 75-octet 折行 / UID / 生成）
 （设置键）remindOffGames  「到期提醒（送达）」的逐条目**取消列表**（core 0.14.0 语义：默认全选，列表只装手动取消的；非数组 ⇒ 回落 []）。生效提醒 = 条目**展示中** ∧ 不在取消列表 ——「展示」是提醒的上位条件。设置页「条目」表的「提醒」列读写它

@@ -18,98 +18,14 @@
 
 import * as react from "react";
 import * as react_jsx_runtime from "react/jsx-runtime";
-import { normalizeFail, cleanRoleNames, parseDisplayRange, sideFailText, buildRowTitle } from "../view-helpers.js";
+import { normalizeFail, cleanRoleNames, sideFailText, buildRowTitle } from "../view-helpers.js";
+import { primaryItem, primaryTimeFields, resolveItemTime } from "../time-utils.js";
 import { gameColor } from "../game-color.js";
 
 // —— 上游 60-helpers.js 里缺的两个小工具（view-helpers 未包含）——
 const isDown = (f) => !!f && f.kind === "down";
 function parseJsonStr(str, fallback) {
 	try { return JSON.parse(str || "") ?? fallback; } catch { return fallback; }
-}
-
-// —— 上游 15-env.js 的时区换算（源站墙钟 tz → 绝对时刻）——
-// 日程面板的档期解析依赖它：来源声明了 tz（IANA 名或固定偏移分钟）时按该时区换算，
-// 未声明则沿用本机时区。
-const TZ_FMT_CACHE = new Map();
-function tzFormatter(tzName) {
-	let f = TZ_FMT_CACHE.get(tzName);
-	if (f === void 0) {
-		try {
-			f = new Intl.DateTimeFormat("en-US", {
-				timeZone: tzName, hour12: false,
-				year: "numeric", month: "2-digit", day: "2-digit",
-				hour: "2-digit", minute: "2-digit", second: "2-digit"
-			});
-		} catch { f = null; } // 环境不支持该时区名（ICU 缺失）→ 退化为本机时区
-		TZ_FMT_CACHE.set(tzName, f);
-	}
-	return f;
-}
-// 某时刻在某时区的偏移（分钟，东为正）。IANA 名不可用时返回 null。
-function tzOffsetMinutesAt(tzName, ts) {
-	const f = tzFormatter(tzName);
-	if (!f) return null;
-	const d = new Date(ts);
-	if (isNaN(d.getTime())) return null;
-	const parts = f.formatToParts(d);
-	const g = (k) => { const p = parts.find((x) => x.type === k); return p ? Number(p.value) : NaN; };
-	const h = g("hour") % 24; // hour12:false 在个别环境对午夜给 24 → 归零
-	const asUTC = Date.UTC(g("year"), g("month") - 1, g("day"), h, g("minute"), g("second"));
-	return (asUTC - (Math.floor(ts / 1000) * 1000)) / 60000;
-}
-// 源站时区表示 → 该时刻的偏移（分钟）：固定数字直接用；IANA 名按 ts 求（含 DST）；无法判定 → null
-function sourceOffsetMinutes(tz, ts) {
-	if (tz == null || tz === "") return null;
-	if (typeof tz === "number") return Number.isFinite(tz) ? tz : null;
-	if (typeof tz === "string") {
-		if (/^[+-]?\d+$/.test(tz.trim())) return Number(tz.trim());
-		return tzOffsetMinutesAt(tz.trim(), ts);
-	}
-	return null;
-}
-// 绝对毫秒 → 在**源站时区**下的墙上时钟字段（tz 为空/不可用时退化为本机时区）
-function sourceWallParts(ts, tz) {
-	const d = new Date(ts);
-	if (tz == null || tz === "") {
-		return { y: d.getFullYear(), mo: d.getMonth() + 1, d: d.getDate(), h: d.getHours(), mi: d.getMinutes() };
-	}
-	if (typeof tz === "string" && !/^[+-]?\d+$/.test(tz.trim())) {
-		const f = tzFormatter(tz.trim());
-		if (f) {
-			const parts = f.formatToParts(d);
-			const g = (k) => { const p = parts.find((x) => x.type === k); return p ? Number(p.value) : NaN; };
-			return { y: g("year"), mo: g("month"), d: g("day"), h: g("hour") % 24, mi: g("minute") };
-		}
-		return { y: d.getFullYear(), mo: d.getMonth() + 1, d: d.getDate(), h: d.getHours(), mi: d.getMinutes() };
-	}
-	// 固定偏移（数字或 "+8" 形式）→ 平移后再取 UTC 字段
-	const off = sourceOffsetMinutes(tz, ts);
-	if (off == null) {
-		return { y: d.getFullYear(), mo: d.getMonth() + 1, d: d.getDate(), h: d.getHours(), mi: d.getMinutes() };
-	}
-	const s = new Date(ts + off * 60000);
-	return { y: s.getUTCFullYear(), mo: s.getUTCMonth() + 1, d: s.getUTCDate(), h: s.getUTCHours(), mi: s.getUTCMinutes() };
-}
-
-// —— 上游 25-parser-shared.js 的窗口文本格式化 ——
-// 时间戳 → 显示文本。tz（可选）= **按该时区渲染**（源站墙钟），这样文本与绝对时刻一致。
-function wallOf(ts, tz) {
-	if (typeof sourceWallParts === "function") return sourceWallParts(ts, tz);
-	const d = new Date(ts);
-	return { y: d.getFullYear(), mo: d.getMonth() + 1, d: d.getDate(), h: d.getHours(), mi: d.getMinutes() };
-}
-function fmtMdHm(ts, tz) {
-	const w = wallOf(ts, tz);
-	return `${String(w.mo).padStart(2, "0")}-${String(w.d).padStart(2, "0")} ${String(w.h).padStart(2, "0")}:${String(w.mi).padStart(2, "0")}`;
-}
-function fmtYmdHm(ts, tz) {
-	const w = wallOf(ts, tz);
-	return `${w.y}-${String(w.mo).padStart(2, "0")}-${String(w.d).padStart(2, "0")} ${String(w.h).padStart(2, "0")}:${String(w.mi).padStart(2, "0")}`;
-}
-// 窗口起止文本：两端同一年 → MM-DD；跨年 → 两端都带年份
-function fmtWindow(startTs, endTs, tz) {
-	const sameYear = wallOf(startTs, tz).y === wallOf(endTs, tz).y;
-	return sameYear ? `${fmtMdHm(startTs, tz)} ~ ${fmtMdHm(endTs, tz)}` : `${fmtYmdHm(startTs, tz)} ~ ${fmtYmdHm(endTs, tz)}`;
 }
 
 function gameIconGlyph(name) {
@@ -148,189 +64,40 @@ function GameIcon({ icon, name, size }) {
 
 const SCHEDULE_DAYS = 14;                 // 迷你条与表头刻度共用的天数（所有行同一根轴）
 const SCHEDULE_TODAY_INDEX = 2;           // 今天在这一轴上的格号（0 基）→ 今天恒为第 3 格
-const SCHEDULE_LONG_MS = 366 * 864e5;     // 窗口超过一年 = 长期档期（pjsk 那种 2099 哨兵）
 const SCHEDULE_DUE_MS = 864e5;            // 24 小时内到期 = "今天到期"
 const SCHEDULE_AMBER_MS = 7 * 864e5;      // 一周内 = 一段琥珀文字（本周留意）
 const SCHEDULE_WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 // 这一款游戏的代表色：**与设置页取色器共用同一份实现**（src/game-color.js）
 const scheduleGameColor = gameColor;
 
-// ── 档期文本的两套口径（用户 2026-10-21 定）────────────────────────────────
-//   · **外显**（面板上看得见的时间文本）= 按**用户本机时区**换算后的时间 ——
-//     玩家要回答的是"我这边几点能抽"，所以换算成手机/电脑的钟点。
-//   · **悬停**（tooltip / 探头展开行）= **源站墙钟原文** —— 对着游戏内公告核对用，
-//     解析器输出的 bannerDates / eventDates 就是这串原文，渲染层的 title 一律不动。
-//
-// ⚠️ 为什么不直接吃 `startTs/endTs`：落盘数据里没有它们 —— `50-refresh.js` 的
-//    GACHA_FIELDS / EVENT_FIELDS 只留文本与悬停（事件侧本来也没有 eventStartTs/eventEndTs）。
-//    但每条来源都带源站 `tz`（`60-helpers.js` 的 getAllEntries 白名单里透传），
-//    而源站文本就是"源站墙钟" ⇒ 「文本 + tz」足以还原绝对时刻，再按本机时区渲染。
-
-// 绝对档期 → 本机时区文本（不传 tz = 运行环境本机时区）。拿不到绝对档期 → null。
-function localWin(startTs, endTs) {
-	if (typeof startTs === "number" && typeof endTs === "number") return fmtWindow(startTs, endTs);
-	return null;
-}
-
-// 源站墙钟文本 + 源站 tz → 本机时区文本。
-// 返回 null = 换算不了（调用方回落原文，**绝不**显示一个错的钟点）：
-//   · 文本不是「MM-DD HH:MM ~ MM-DD HH:MM」形态（跨年带年份 / "版本更新后 ~ …" / "长期"）
-//   · 条目没声明 tz（自定义条目；`sourceOffsetMinutes` 也不认识的时区名）
-function localWinText(text, tz, now) {
-	if (!tz) return null;
-	const r = parseDisplayRange(text, now);
-	if (!r) return null;
-	// 把"被当成本机墙钟"解释出来的 ts 还原成绝对时刻：真值 = ts + (本机偏移 − 源站偏移)。
-	// 两端各算一次（跨 DST 的窗口不会因为只取起点偏移而差一小时）。
-	const shiftOf = (ts) => {
-		const offSrc = sourceOffsetMinutes(tz, ts);
-		if (offSrc == null) return null;
-		return (-new Date(ts).getTimezoneOffset() - offSrc) * 60000;
-	};
-	const sa = shiftOf(r.startTs), sb = shiftOf(r.endTs);
-	if (sa == null || sb == null) return null;
-	if (sa === 0 && sb === 0) return text;   // 源站时区 == 本机 → 原文即换算结果（保持原样，不重排）
-	return fmtWindow(r.startTs + sa, r.endTs + sb);
-}
-
-// 某条目某一侧的外显档期文本：绝对档期 → 「源站文本 + tz」→ null（调用方回落原文）。
-// 卡池侧若数据里直出了 startTs/endTs（fetch 层契约里有）就优先用它们；
-// 活动侧没有对应字段（不拿卡池的 startTs 冒充），一律走文本 + tz。
-function localDatesOf(g, isG, now) {
-	if (!g) return null;
-	const hit = isG ? localWin(g.startTs, g.endTs) : null;
-	if (hit) return hit;
-	const text = (isG ? g.bannerDates : g.eventDates) || "";
-	return localWinText(text, g.tz || null, now);
-}
-
-// 一条档期 = 某款游戏的卡池侧或活动侧。读不出绝对档期的（源站原文）按"长期"处理，
-// **不**硬凑一个天数——这也是设计稿里"点线 + 长期"两字的来由。
-function scheduleNormalize(g, side, now) {
+// 主条目和并列条目共用展示逻辑。旧缓存的单条字段只用于主条目。
+export function scheduleNormalize(g, side, now, item = primaryItem(g, side), main = true) {
 	const isG = side === "gacha";
-	const title = (isG ? g.banner : g.event) || "";
-	// 源站墙钟原文（悬停用）与换算后的外显文本（本机时区）分开存：
-	//   rawSrc = 源站原文；raw = 外显（换算不了就回落 rawSrc）
-	const rawSrc = (isG ? g.bannerDates : g.eventDates) || "";
-	const raw = localDatesOf(g, isG, now) || rawSrc;
-	if (!title && !raw) return null;                       // 这一侧没有数据，不出条目
-	const fail = (isG ? g.gachaFail : g.eventFail) || null;
-	const r = parseDisplayRange(raw, now);
-	let state = "long", startTs = 0, endTs = 0;
-	if (r) {
-		startTs = r.startTs;
-		endTs = r.endTs;
-		const span = Math.max(1, endTs - startTs);
-		if (span > SCHEDULE_LONG_MS) state = "long";
-		else if (now.getTime() < startTs) state = "wait";
-		else if (now.getTime() > endTs) state = "ended";
-		else state = "live";
-	}
-	const remain = state === "live" ? Math.max(0, endTs - now.getTime()) : 0;
-	// 外显文本：卡池侧优先显示**去修饰的角色名**（旧面板一直这么显示），没有角色名就退回卡池标题；活动侧仍是活动名
-	const roles = isG ? (g.roles || "") : "";
-	const show = (isG && roles) ? (cleanRoleNames(roles, g.id) || title) : title;
-	// 悬停文本：**原始文本** = 标题 + 源站原文（优先 Raw），与旧面板 gachaTitle/eventTitle 的写法一致
-	const datesRaw = (isG ? g.bannerDatesRaw : g.eventDatesRaw) || rawSrc;
-	const orig = title + (datesRaw ? "\n" + datesRaw : "");
-	return { key: g.id + ":" + side, g, side, isG, title, show, orig, raw, rawSrc, fail, state, startTs, endTs, remain };
+	const title = item?.title || item?.show || (main && (isG ? g.banner : g.event)) || "";
+	const fallback = main ? primaryTimeFields(g, side) : { tz: g.tz, okAt: g.okAt };
+	const time = resolveItemTime(item, now, fallback);
+	const { startTs, endTs, state, startLabel, raw: rawSrc } = time;
+	if (!title && !rawSrc && endTs == null && state !== "long") return null;
+	const raw = endTs == null ? (state === "long" ? "长期" : "未知") :
+		startTs == null ? scheduleMDHM(endTs) + " 截止" : scheduleMDHM(startTs) + " ~ " + scheduleMDHM(endTs);
+	const fail = main ? (isG ? g.gachaFail : g.eventFail) || null : null;
+	const remain = state === "live" ? endTs - now.getTime() : 0;
+	const roles = isG && (item?.roles?.length ? item.roles : main && g.roles);
+	const show = item?.show || (roles && cleanRoleNames(roles, g.id)) || title;
+	return { key: item?.key || g.id + ":" + side, g, side, isG, title, show, raw, rawSrc, fail, state, startLabel, startTs, endTs, remain };
 }
 
-// ── 同格并列条目：从悬停文本解析出来 ─────────────────────────────────────────
-// 引擎只给**一条外显条目** + 一段供悬停用的多行文本（bannerHover / eventHover），**没有**并列数组。
-// 契约（25-parser-shared.js 的 hoverPool / hoverEvent / buildPoolHover / buildEventHover）：
-// 当期 ≥2 条时每条一行、不足 2 条时给空串，且三种排版：
-//   · 活动式 —— 每条自带档期：`名称   MM-DD HH:MM ~ MM-DD HH:MM`
-//   · 卡池式 —— 档期另起一行：`池名：角色` ⏎ `MM-DD HH:MM ~ MM-DD HH:MM`
-//   · 两者在"窗口完全相同"时都只在**末尾**写一遍档期
-// ⚠️ 鸣潮的卡池悬停（30-game-kuro.js）首行还多带一个"卡池类型"，它就等于外显标题 → 丢掉那一行。
-// 解析不出（或结果少于 2 条）一律返回空，调用方回退到外显那一条 —— 宁可少列，绝不列错。
-const SCHEDULE_WINDOW_LINE = /^(?:\d{4}-)?\d{1,2}-\d{1,2} \d{1,2}:\d{2} ~ (?:\d{4}-)?\d{1,2}-\d{1,2} \d{1,2}:\d{2}$/;
-const SCHEDULE_INLINE_WINDOW = / (?:\d{4}-)?\d{1,2}-\d{1,2} \d{1,2}:\d{2} ~ (?:\d{4}-)?\d{1,2}-\d{1,2} \d{1,2}:\d{2}$/;
-const scheduleNoYear = (x) => String(x).replace(/(\d{4})-(\d{1,2}-\d{1,2})/g, "$2");
-function scheduleHoverItems(hover, shownTitle, isG) {
-	const lines = String(hover || "").split("\n").map((x) => x.trim()).filter(Boolean);
-	if (lines.length < 2) return [];                        // 契约：只有 1 条时给的是空串
-	// ⚠️ 这里**不要**再去丢"首行等于外显标题"的那一行（我曾这么写，结果把终末地的真池子丢了：
-	// 「终末地」常驻寻访 正好既是外显标题、又是悬停里的第 1 个池子）。
-	// 重复项（含鸣潮那个"卡池类型"首行，它等于外显标题）由 scheduleHoverOnes 按标题去重处理。
-	const rest = lines.filter((x) => !/^以及常驻活动/.test(x));
-	const out = [];
-	let pending = [];                                       // 卡池式：先攒名称，等下一行（或后面某行）的档期
-	for (const line of rest) {
-		const inline = line.match(SCHEDULE_INLINE_WINDOW);
-		if (inline && inline.index > 0) {                   // 活动式：名称 + 自己的档期
-			const win = inline[0].trim();
-			for (const t of pending.concat([line.slice(0, inline.index).trim()])) out.push({ title: t, win });
-			pending = [];
-			continue;
-		}
-		if (SCHEDULE_WINDOW_LINE.test(line)) {              // 纯档期行
-			if (pending.length) for (const t of pending) out.push({ title: t, win: line });
-			else if (out.length) out[out.length - 1].win = line;   // 窗口完全相同：给上一条补上档期
-			pending = [];
-			continue;
-		}
-		pending.push(line);
+// core 已经按条目去重。数组按时间排序，主条目不一定排在第一位。
+function scheduleItems(g, side, now) {
+	const list = side === "gacha" ? g.gacha : g.events;
+	const items = Array.isArray(list) ? list.filter(item => item?.title || item?.show) : [];
+	const primary = primaryItem(g, side) ?? items[0] ?? null;
+	const first = scheduleNormalize(g, side, now, primary);
+	const rows = first ? [first] : [];
+	for (const item of items) {
+		if (item !== primary) rows.push(scheduleNormalize(g, side, now, item, false));
 	}
-	// ⚠️ 同一口池在数据里有两种写法，一起摆进探头就是"看起来重复"（用户 2026-10-16）：
-	//    · 引擎的 roles 只给角色名 ——「克莱门莎」
-	//    · 悬停原文给「池名：角色」——「海渊巡游：克莱门莎」「「微醺茶香，藤花幽梦」：仙踪良梦」
-	//    用户定的口径：**只显示角色名那条** ⇒ 谁被另一条整个包住，就留谁、把带池名的那条丢掉。
-	//    另外：完全同名（战双帕弥什「新增涂装」×6、原神「绮星盛会」×2）只留第一条。
-	//    ⚠️ 只认「：」两侧的整段（不做任意子串）——否则「夏日活动」会被当成「夏日活动·特别篇」的重复。
-	const normTitle = (s) => String(s || "").replace(/[（(][^）)]*[）)]/g, "").replace(/\s+/g, "");
-	// A 是不是「池名：B」或「B：其余」这种把 B 整个包住的写法（B 通常就是那条只有角色名的）
-	const wraps = (A, B) => {
-		const la = normTitle(A), lb = normTitle(B);
-		if (lb === "" || la === lb) return false;
-		if (la.indexOf(lb + "\uFF1A") === 0) return true;
-		const tail = la.lastIndexOf("\uFF1A" + lb);
-		return tail >= 0 && tail === la.length - lb.length - 1;
-	};
-	const kept = [];
-	const seenTitle = new Set();
-	for (const a of out) {
-		const la = normTitle(a.title);
-		if (la && seenTitle.has(la)) continue;              // 完全同名 ⇒ 只留第一条
-		if (out.some((b) => b !== a && wraps(a.title, b.title))) continue;   // a 包着别人 ⇒ 丢 a，留被包住的那条
-		if (la) seenTitle.add(la);
-		kept.push(a);
-	}
-	// ⚠️ 这里**只**在一条都不剩时收手。老写法是"少于 2 条就当没有"，那是为
-	//    "外显与探头会重复"的旧模型准备的；现在外显固定为列表第 0 条、且同池已去重，
-	//    只剩 1 条并列池时必须照常列出来（否则那口池在面板上彻底看不见，用户 2026-10-16）。
-	if (kept.length < 1) return [];
-	return kept;
-}
-// 把 { title, win } 补成与 scheduleNormalize **同形**的条目（渲染层只认这一种形状）
-function scheduleHoverOnes(items, it, now) {
-	const out = [];
-	for (const x of items) {
-		if (x.title === it.title) continue;                  // 外显那条已经有了，不重复列
-		// ⚠️ 外显那条（引擎 roles → 通常只有角色名，如「克莱门莎」）与这里的「池名：角色」
-		//    （如「海渊巡游：克莱门莎」）常常是同一口池 ⇒ 按用户口径"只显示角色名那条"，
-		//    外显已经占了角色名，这里就不再把同一口池列一遍（用户 2026-10-16）。
-		//    ⚠️ 必须在**这一层**做：scheduleHoverItems 只看得到悬停解析出的条目，
-		//    看不到 it（外显那条）⇒ 上一版规则所以在真机上完全不起作用。
-		const normOne = (s) => String(s || "").replace(/[（(][^）)]*[）)]/g, "").replace(/\s+/g, "");
-		const shownText = normOne(it.show || it.title || "");
-		const titleText = normOne(x.title);
-		if (shownText && titleText && titleText !== shownText) {
-			const tailAt = titleText.lastIndexOf("\uFF1A" + shownText);
-			if (titleText.indexOf(shownText + "\uFF1A") === 0 || (tailAt >= 0 && tailAt === titleText.length - shownText.length - 1)) continue;
-		}
-		const r = parseDisplayRange(scheduleNoYear(x.win), now);
-		if (!r) continue;                                    // 读不出绝对档期 → 不硬凑天数
-		const span = Math.max(1, r.endTs - r.startTs);
-		let state = "long", remain = 0;
-		if (span > SCHEDULE_LONG_MS) state = "long";
-		else if (now.getTime() < r.startTs) state = "wait";
-		else if (now.getTime() > r.endTs) state = "ended";
-		else { state = "live"; remain = Math.max(0, r.endTs - now.getTime()); }
-		out.push({ key: it.key, g: it.g, side: it.side, isG: it.isG, title: x.title, raw: x.win, fail: null, state, startTs: r.startTs, endTs: r.endTs, remain });
-	}
-	return out;
+	return rows;
 }
 
 // 倒计时只给"数字 + 单位"，标签（还剩 / 之后开始）由渲染层写 —— 同一个位置不会一会儿"还剩"
@@ -365,6 +132,7 @@ function scheduleSameDay(ts, now) {
 // 「时间结论」只用**文字**表达紧迫度（颜色已让给"认游戏"）。parts 非空时渲染成"数字 + 小号单位"。
 function scheduleWhen(it, now) {
 	if (it.state === "wait") return { text: scheduleMDHM(it.startTs) + " 开始", parts: null };
+	if (it.state === "unknown") return { text: "未知", parts: null };
 	if (it.state === "long") return { text: "长期", parts: null };
 	if (it.state === "ended") return { text: "已结束", parts: null };
 	if (it.remain <= SCHEDULE_DUE_MS && scheduleSameDay(it.endTs, now)) {
@@ -375,9 +143,14 @@ function scheduleWhen(it, now) {
 }
 
 // 表格单元格的副标题 = 「档期 · 状态」（设计稿的 `.cm`）
-function scheduleMeta(it, now) {
+export function scheduleMeta(it, now) {
 	const w = scheduleWhen(it, now);
-	if (it.state === "long" && !it.endTs) return "无结束时间 · 长期";
+	if (it.state === "long") return "长期";
+	if (it.state === "unknown") return it.startLabel ? it.startLabel + " · 未知" : "未知";
+	// 起点未知（例如只有「版本更新后 ~ 截止时间」）：只写截止时刻，不编造开始时间。
+	if (it.startTs == null) {
+		return scheduleMDHM(it.endTs) + " 截止 · " + w.text;
+	}
 	if (it.state === "wait") return w.text + " · 至 " + scheduleMDHM(it.endTs);
 	return scheduleMDHM(it.startTs) + " → " + scheduleMDHM(it.endTs) + " · " + w.text;
 }
@@ -386,7 +159,7 @@ function scheduleMeta(it, now) {
 function scheduleRank(x) {
 	if (x.state === "live") return x.remain <= SCHEDULE_DUE_MS ? 0 : 1;
 	if (x.state === "wait") return 2;
-	if (x.state === "long") return 3;
+	if (x.state === "long" || x.state === "unknown") return 3;
 	return 4;
 }
 function schedulePickItem(a, b) {
@@ -495,6 +268,7 @@ function scheduleIcon(cls, g, size) {
 //   轴之前；逐格按位置填就一格都不亮，"斜纹 = 已结束"在图例里便成了永远见不到的空话。
 //   代价：这种情况位置不再准确（它本来也不在窗口里），但起止日期就写在上面的「档期 · 状态」里。
 function scheduleBars(it, days) {
+	if (it && it.startTs == null && it.state !== "long") it = null;
 	const state = !it ? "none" : it.state === "ended" ? "done" : it.state;
 	const marker = !it ? "" : it.state === "ended" ? "done" : it.state === "long" ? "long" : "1";
 	let onAxis = false;
@@ -774,31 +548,17 @@ function ScheduleView({ games, now, s, colorMap, refreshing, onRefresh, onOpenSe
 	const gameColorMap = colorMap || parseJsonStr(s.gameColors, {});
 	// 每一格（游戏 × 卡池/活动）的候选档期。已结束的**留在格子里**（这一侧没有在期内容时它就是
 	// 这格的代表，图案走斜纹），但不进「近期」—— 近期回答的是"现在该看哪几条"。
-	// ↓↓↓ 纯派生数据（与 CalendarPanel 同理）：4s 一次的「近期」翻页、每分钟时钟、以及任何
-	// 无关设置写入都会让本组件重渲染；这一段原本每次都要逐游戏跑 scheduleNormalize（28×2）
-	// ＋悬停文本解析＋失败归类。用 useMemo 按真正输入（games / now）缓存。
-	//   ⚠️ 依赖只写 games / now：本段不再读别的可变输入（主题色不参与，见 gameColorMap 只在下游用）。
+	// 仅在游戏数据或时钟变化时重算各条档期。
 	const { cells, all, failed, failRows, soonCount } = (0, react.useMemo)(() => {
 	const cells = new Map();
 	const all = [];
 	for (const g of games) {
 		for (const side of ["gacha", "event"]) {
-			const it = scheduleNormalize(g, side, now);
-			if (!it) continue;                       // 这一侧没有任何数据 → 格子里写"该来源无数据"
-			// 同格并列多条：**外显那条排最前**，其余由悬停文本解析补上（解析不出、或只有一条 → 就只有外显）。
-			// ⚠️ 「近期」只收外显那条（all 的语义不变）—— 大列表改版不动「近期」。
-			const extras = scheduleHoverOnes(
-				scheduleHoverItems(side === "gacha" ? g.bannerHover : g.eventHover, it.title, it.isG), it, now);					// ⚠️ 外显与探头是**同一份列表**（用户 2026-10-16）。引擎给的 roles 是**跨池合并**的角色表
-			// ⚠️ 有并列池时，外显**不能**再显示引擎给的"合并角色表"：
-			//    探头会把每个池连角色再列一遍（原神 = 丝柯克/爱可菲 两个池、鸣潮 = 3 个池各列一遍），
-			//    同一批角色"先合并说一遍、再分池说一遍"正是用户看到的重复 + 粒度混乱。
-			//    所以：有并列池 ⇒ 外显回到池名（角色名在探头的每一池里）；只有一池 ⇒ 外显就是角色名。
-			// 外显文本规则**与旧面板完全一致**：卡池侧永远显示"去修饰的角色名"（roles 过 cleanRoleNames），
-			// 没有角色名才退回池名/活动名。旧面板就是这么写的（见本文件旧面板分支的 gachaVisible）。
-			// ⚠️ 这里曾有一版特例「有并列池就改显池名」（想避免角色名"先说一遍、探头再分池说一遍"），
-			//    但那是与旧面板不一致的**显示规则**，用户 2026-10-16 要求对齐 ⇒ 已删除。
-			//    并列池的角色名在探头里逐池列，重复问题留着不动（显示规则优先与旧面板一致）。
-			cells.set(g.id + ":" + side, [it].concat(extras));
+			const rows = scheduleItems(g, side, now);
+			if (!rows.length) continue;
+			cells.set(g.id + ":" + side, rows);
+			// 「近期」和 24 小时计数沿用每格的主条目。
+			const it = rows[0];
 			if (it.state !== "ended") all.push(it);
 		}
 	}
@@ -882,7 +642,7 @@ function ScheduleView({ games, now, s, colorMap, refreshing, onRefresh, onOpenSe
 			]
 		});
 	};
-	// 表格里的一格：名称 + 「档期 · 状态」+ 14 天迷你条。**不折叠不点开**：同格多条时露一条 + 「另有 N 条」
+	// 表格里的一格：名称、档期、状态和 14 天迷你条。
 	const cellView = (g, side) => {
 		const isG = side === "gacha";
 		const list = cells.get(g.id + ":" + side) || [];
@@ -896,12 +656,7 @@ function ScheduleView({ games, now, s, colorMap, refreshing, onRefresh, onOpenSe
 				]
 			});
 		}
-		// ⚠️ 外显与探头在数据层面就是**同一份列表**：第 0 条 = 引擎那条 =
-		//    老面板的外显判定结果（g.roles ? cleanRoleNames(roles) : banner）。
-		//    ⇒ 外显**固定为第一条**，其余才按紧迫度排序。
-		//    不能让排序把某口并列池顶到外显：那会让外显的文本格式时而是"角色名"、
-		//    时而是"池名：角色"（用户 2026-10-16 反馈的"怪怪的"就是这个）。
-		//    同池重复已在上游处理（悬停解析那层 + scheduleHoverOnes），这里保证"一口池一条"。
+		// 外显保留主条目，悬停列表中的其他条目按紧迫度排序。
 		const sorted = [list[0]].concat(list.slice(1).sort(schedulePickItem));
 		const it = sorted[0];
 		// 同格多条（2026-10-15 定稿）：**第一条完整三行**（名称 / 档期·状态 / 迷你条），
@@ -913,7 +668,7 @@ function ScheduleView({ games, now, s, colorMap, refreshing, onRefresh, onOpenSe
 	//   · 抓取失败/沿用旧数据时补一行「（…）」（老面板同样只在有 note 时补）。
 	const hoverTextOf = (x, withFail) => {
 		const g = x && x.g;
-		if (!g) return (x && (x.orig || x.title || x.raw)) || "—";
+		if (!g) return x?.title || x?.raw || "—";
 		const base = (x.isG ? g.bannerHover : g.eventHover) || "";
 		// 悬停（探头展开行同样）用**源站墙钟原文** rawSrc；raw 是本机时区换算后的外显文本
 		const own = [x.title, x.rawSrc || x.raw].filter(Boolean).join("\n");

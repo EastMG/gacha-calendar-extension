@@ -55,8 +55,7 @@ function applyOrder(games, order) {
 /**
  * 把 listGames() 的元信息与缓存结果合成面板要的条目形状。
  *
- * 这一步对应插件 CalendarPanel 里 `visible → games` 那段合并：引擎只给"外显一条 + 悬停多行"，
- * 面板需要 banner/event/roles/dates/hover 与失败状态平铺在同一对象上。
+ * 透传 core 的 gacha / events 数组。单条字段兼容旧缓存，悬停文本只用于提示。
  */
 function mergeGames(list, records, order, vis, colorOverrides) {
 	const table = sourceTable(engine);
@@ -65,13 +64,15 @@ function mergeGames(list, records, order, vis, colorOverrides) {
 		.map((g) => {
 			const src = table.get(g.id) || {};
 			// tz 参与"源站墙钟 → 本机时区"的换算；color 是每游戏的出厂主题色
-			let out = { ...g, tz: src.tz || g.tz, color: src.color || g.color };
+			let out = { ...g, tz: src.tz ?? g.tz, color: src.color || g.color };
 			const ov = colorOverrides[g.id];
 			if (/^#[0-9a-f]{6}$/i.test(String(ov || ""))) out = { ...out, color: String(ov) };
 			const sc = records[g.id];
 			if (!sc) return out;
 			return {
 				...out,
+				...sc,
+				name: out.name,
 				_okAt: sc.okAt || 0,
 				gachaFail: sc.gachaFail || null,
 				eventFail: sc.eventFail || null,

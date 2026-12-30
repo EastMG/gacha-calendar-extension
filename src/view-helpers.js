@@ -1,3 +1,6 @@
+import { resolveTime } from "./time-utils.js";
+export { parseDisplayRange } from "./time-utils.js";
+
 // 展示层辅助函数（**UI 专属，不属于 core**）。
 //
 // 设计原则（与 core 的分工）：**JSON 负责"有什么内容"，UI 负责"怎么展示"**。
@@ -138,32 +141,6 @@ export function cleanRoleNames(roles, gameId) {
 
 // —— 时间倒计时 ——
 
-/**
- * 解析展示用时间段（"08-12 06:00 ~ 09-01 17:59"，无年份）
- * → { startTs, endTs }；无法解析返回 null。跨年（结束月份 < 开始月份）自动 +1 年。
- */
-export function parseDisplayRange(str, now) {
-	if (typeof str !== "string") return null;
-	const parts = str.split(/~/).map((x) => x.trim());
-	if (parts.length < 2) return null;
-	const parsePart = (p) => {
-		const m = p.match(/^(\d{1,2})-(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?$/);
-		if (!m) return null;
-		const mo = Number(m[1]), d = Number(m[2]);
-		if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
-		const h = m[3] ? Number(m[3]) : 0;
-		const mi = m[4] ? Number(m[4]) : 0;
-		return { mo, d, base: new Date(now.getFullYear(), mo - 1, d, h, mi).getTime() };
-	};
-	const a = parsePart(parts[0]);
-	const b = parsePart(parts[1]);
-	if (!a || !b) return null;
-	const startTs = a.base;
-	let endTs = b.base;
-	if (b.mo < a.mo) endTs += 365 * 24 * 60 * 60 * 1000;
-	return { startTs, endTs };
-}
-
 /** 剩余时间文本："X 天 X 小时 X 分钟"；已过（负数）返回 null 由调用方处理。 */
 export function formatRemaining(ts, now) {
 	const diff = ts - now.getTime();
@@ -174,20 +151,13 @@ export function formatRemaining(ts, now) {
 	return `${days}天${hours}小时${mins}分钟`;
 }
 
-/**
- * 时间列展示：未开始 → "还有 X 天 X 小时 X 分钟开始"；
- * 进行中 → "还剩 X 天 X 小时 X 分钟"；已结束 → "已结束"。解析不了就原样返回。
- */
-export function displayTimeCell(raw, now) {
-	const r = parseDisplayRange(raw, now);
-	if (!r) return raw || "";
-	if (now.getTime() < r.startTs) {
-		const t = formatRemaining(r.startTs, now);
-		return t === null ? raw : `还有 ${t} 开始`;
-	}
-	if (now.getTime() > r.endTs) return "已结束";
-	const t = formatRemaining(r.endTs, now);
-	return t === null ? raw : `还剩 ${t}`;
+// 旧版弹窗与新版日程面板共享同一时间判定。
+export function displayTimeCell(raw, now, time = resolveTime({ eventDates: raw }, "event", now)) {
+	if (time.state === "long") return "长期";
+	if (time.state === "unknown") return time.startLabel ? time.startLabel + " · 未知" : "未知";
+	if (time.state === "ended") return "已结束";
+	if (time.state === "wait") return "还有 " + formatRemaining(time.startTs, now) + " 开始";
+	return "还剩 " + formatRemaining(time.endTs, now);
 }
 
 /** 游戏名/图标悬停：这行数据的刷新时间；没有成功记录则只显示名称。 */
@@ -250,8 +220,8 @@ export function buildRowModel(game, rec, now) {
 		badge,
 		staleBadge: !badge && stale ? { text: "沿用旧数据", cls: "" } : null,
 		gacha: { value: cells.gachaVisible, title: cells.gachaTitle },
-		gachaDates: { value: displayTimeCell(rec.bannerDates || "", now), title: cells.datesTitle },
+		gachaDates: { value: displayTimeCell(rec.bannerDates, now, resolveTime(rec, "gacha", now, game.tz)), title: cells.datesTitle },
 		event: { value: cells.eventName, title: cells.eventTitle },
-		eventDates: { value: displayTimeCell(rec.eventDates || "", now), title: cells.eventDatesTitle }
+		eventDates: { value: displayTimeCell(rec.eventDates, now, resolveTime(rec, "event", now, game.tz)), title: cells.eventDatesTitle }
 	};
 }

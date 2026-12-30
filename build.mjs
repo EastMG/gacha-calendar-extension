@@ -66,6 +66,7 @@ manifest.version = pkg.version;
 const STATIC = [
 	// background service worker 直接 import 它（不经过打包），所以必须原样复制
 	["src/remind.js", "remind.js"],
+	["src/time-utils.js", "time-utils.js"],
 	// background.js 直接 import 它（原样复制的 SW 依赖这份文件）
 	["src/proxy.js", "proxy.js"],
 	["src/popup.html", "popup.html"],

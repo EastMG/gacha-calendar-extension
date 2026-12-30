@@ -7,6 +7,7 @@
 import { createEngine } from "gacha-calendar-core";
 import { createStorage, readKeys } from "./storage.js";
 import { transport } from "./transport.js";
+import { sourceTable } from "./entry-meta.js";
 import { createVisibility } from "./visibility.js";
 import { buildRowModel, defaultRecord, buildScrapeInfo } from "./view-helpers.js";
 
@@ -63,7 +64,8 @@ async function loadState() {
 	const order = Array.isArray(cfg.order) ? cfg.order : [];
 	// 可见性不能只看 hidden：core 有 5 个条目出厂默认隐藏（判定见 src/visibility.js）
 	const vis = createVisibility(engine, cfg);
-	state.games = applyOrder(games, order).filter((g) => !vis.isHidden(g.id));
+	state.games = applyOrder(games, order).filter((g) => !vis.isHidden(g.id))
+		.map(g => ({ ...g, tz: sourceTable(engine).get(g.id)?.tz ?? g.tz }));
 	state.records = cached.games || {};
 	state.refreshedAt = cached.refreshedAt || 0;
 	state.lastSource = cfg.lastSource || "none";
